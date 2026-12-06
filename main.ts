@@ -333,11 +333,13 @@ function radixSort(a: Int32Array) {
   return a;
 }
 const P1 = new Uint8Array((N_FC * N_TW + 3) >> 2).fill(255);
+const P1X = new Uint8Array((N_FC * N_TW + 1) >> 1).fill(0x99); // exact min(distance, 9), four bits an entry
 {
   // Level by level from a list sorted by entry: the entries of one class share their flip-slice move, so the
   // writes of a class and a move land in one 2187-entry block (cache friendly, this is what makes depth 9 affordable).
   let cur = new Int32Array([0]), n = 1;
   P1[0] = 0xfc;
+  P1X[0] = 0x90;
   for (let d = 0; d < 8; d++) {
     const nxt = new Int32Array(d < 7 ? n * 14 + 100 : 0), v = (d + 1) % 3;
     let k = 0;
@@ -355,6 +357,7 @@ const P1 = new Uint8Array((N_FC * N_TW + 3) >> 2).fill(255);
             const j = base + (s ? twConj[t2 * 16 + s] : t2), sh = (j & 3) << 1, b = P1[j >> 2];
             if (((b >> sh) & 3) !== 3) continue;
             P1[j >> 2] = b ^ ((3 ^ v) << sh);
+            P1X[j >> 1] = (P1X[j >> 1] & ~(15 << ((j & 1) << 2))) | ((d + 1) << ((j & 1) << 2));
             if (d < 7) nxt[k++] = j;
           }
         }
@@ -376,20 +379,9 @@ const p1Get = (sl: number, fl: number, tw: number) => {
   return (P1[j >> 2] >> ((j & 3) << 1)) & 3;
 };
 function p1Exact(sl: number, fl: number, tw: number): number {
-  let d = 0;
-  while (sl | fl | tw) {
-    const want = (p1Get(sl, fl, tw) + 2) % 3;
-    let m = 0;
-    for (; m < 18; m++) if (p1Get(slMv[sl * 18 + m], flMv[fl * 18 + m], twMv[tw * 18 + m]) === want) break;
-    if (m === 18) return 9;
-    sl = slMv[sl * 18 + m];
-    fl = flMv[fl * 18 + m];
-    tw = twMv[tw * 18 + m];
-    d++;
-  }
-  return d;
+  const cs = fsSym[(sl << 11) | fl], j = (cs >> 4) * N_TW + twConj[tw * 16 + (cs & 15)];
+  return (P1X[j >> 1] >> ((j & 1) << 2)) & 15;
 }
-
 // ---------- search ----------
 let nodes = 0, limit = 0;
 let bestLen = 99, best: number[] = [];
@@ -413,6 +405,8 @@ function rootArgs(c: Cc) {
 }
 // Two-phase search on cube y (UD frame): phase 1 reaches <U,D,R2,L2,F2,B2> in exactly k moves, phase 2 finishes.
 // Solutions are mapped back to the original cube by back(seq).
+let pre = 0, preWord: number[] = [], p1yStale = false;
+const p1z = new Int8Array(40);
 let p1y: Cc = id(), p1k = 0, p1back: (s: number[]) => number[] = (s) => s;
 const p1path = new Int32Array(40), p2path = new Int32Array(40);
 const ISP2 = ALL.map((m) => P2.indexOf(m));
@@ -424,7 +418,7 @@ function p1(g: number, lf: number, cp: number, t0: number, f0: number, s0: numbe
     if (h0 === 0 && (g === 0 || ISP2[p1path[g - 1]] < 0)) phase2(lf);
     return;
   }
-  const r = p1k - g - 1, R = bestLen - 2 - g, mv = NEXTMOVES[lf + 1];
+  const r = p1k - g - 1, R = bestLen - 2 - g - pre, mv = NEXTMOVES[lf + 1];
   const bt = t0 * 18, bs = s0 * 18, bf = f0 * 18;
   for (let q = 0; q < mv.length; q++) {
     const m = mv[q];
@@ -455,14 +449,18 @@ function p1(g: number, lf: number, cp: number, t0: number, f0: number, s0: numbe
 }
 let p2max = 0;
 function phase2(lf: number) {
+  if (p1yStale) {
+    p1y = toCc(p1z);
+    p1yStale = false;
+  }
   let c = p1y;
   for (let i = 0; i < p1k; i++) c = mul(c, MV[p1path[i]]);
   const cp = getCP(c), ue = getUE(c), sp = getSP(c);
   const h = Math.max(cpSp[cp * N_SP + sp], ueSp[ue * N_SP + sp]);
-  const lim = Math.min(bestLen - 1 - p1k, 18);
+  const lim = Math.min(bestLen - 1 - p1k - pre, 18);
   for (p2max = h; p2max <= lim; p2max++) {
     if (p2(0, lf, cp, ue, sp)) {
-      const seq = p1back([...p1path.subarray(0, p1k), ...p2path.subarray(0, p2max)]);
+      const seq = p1back([...p1path.subarray(0, p1k), ...p2path.subarray(0, p2max), ...preWord]);
       if (verify(root, seq) && seq.length < bestLen) {
         bestLen = seq.length;
         best = seq;
@@ -507,6 +505,7 @@ function twoPhase(c: Cc, budget: number, maxK = 30) {
     for (let i = 0; i < vs.length; i++) {
       const v = vs[i], a = args[i];
       p1y = v.y;
+      p1yStale = false;
       p1back = v.back;
       p1(0, -1, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12]);
       if (nodes > limit || bestLen <= PAR_FLOOR) return;
@@ -518,6 +517,144 @@ function twoPhase(c: Cc, budget: number, maxK = 30) {
 // it in order; what one cube leaves unused passes to the rest.
 const BUDGET = 20_000_000;
 
+// Pre-moves of up to PMAX moves (words of one view: 624,124 at most, the first move kept off <U,D,R2,L2,F2,B2>).
+const PMAX = 5, NW = 624124;
+// Typed cubie: cp 0-7, co 8-15, ep 16-27, eo 28-39.
+const MVT = MV.map((m) => Int8Array.from([...m.cp, ...m.co, ...m.ep, ...m.eo]));
+const SLMASK = new Int16Array(4096);
+for (let msk = 0; msk < 4096; msk++) {
+  let a = 0, x = 0;
+  for (let j = 11; j >= 0; j--) if ((msk >> j) & 1) a += Cnk(11 - j, ++x);
+  SLMASK[msk] = a;
+}
+function premul(dst: Int8Array, M: Int8Array, z: Int8Array) {
+  for (let i = 0; i < 8; i++) {
+    const c = z[i];
+    dst[i] = M[c];
+    const o = M[8 + c] + z[8 + i];
+    dst[8 + i] = o >= 3 ? o - 3 : o;
+  }
+  for (let i = 0; i < 12; i++) {
+    const e = z[16 + i];
+    dst[16 + i] = M[16 + e];
+    dst[28 + i] = M[28 + e] ^ z[28 + i];
+  }
+}
+function zH(z: Int8Array) {
+  let tw = 0, fl = 0, msk = 0;
+  for (let i = 0; i < 7; i++) tw = tw * 3 + z[8 + i];
+  for (let i = 0; i < 11; i++) fl = fl * 2 + z[28 + i];
+  for (let i = 0; i < 12; i++) if (z[16 + i] >= 8) msk |= 1 << i;
+  return p1Exact(SLMASK[msk], fl, tw);
+}
+const toCc = (z: Int8Array): Cc => ({ cp: Array.from(z.subarray(0, 8)), co: Array.from(z.subarray(8, 16)), ep: Array.from(z.subarray(16, 28)), eo: Array.from(z.subarray(28, 40)) });
+const fromCc = (c: Cc) => Int8Array.from([...c.cp, ...c.co, ...c.ep, ...c.eo]);
+function tmul(d: Int8Array, A: Int8Array, B: Int8Array) {
+  for (let i = 0; i < 8; i++) {
+    const c = B[i];
+    d[i] = A[c];
+    const o = A[8 + c] + B[8 + i];
+    d[8 + i] = o >= 3 ? o - 3 : o;
+  }
+  for (let i = 0; i < 12; i++) {
+    const e = B[16 + i];
+    d[16 + i] = A[16 + e];
+    d[28 + i] = A[28 + e] ^ B[28 + i];
+  }
+}
+const FS = [1, 2].map((k) => [fromCc(SYM[FRAME[k]]), fromCc(SYM[SYMINV[FRAME[k]]])]);
+const TA = new Int8Array(40), TB = new Int8Array(40), TQ = new Int8Array(8);
+// rootArgs of a typed cube: cp, then twist, flip, slice and exact phase-1 distance in each frame.
+function rootArgsT(z: Int8Array, a: number[]) {
+  for (let i = 0; i < 8; i++) TQ[i] = z[i];
+  let r = 0;
+  for (let i = 0; i < 8; i++) {
+    let k = 0;
+    for (let j = i + 1; j < 8; j++) if (TQ[j] < TQ[i]) k++;
+    r = r * (8 - i) + k;
+  }
+  a[0] = r;
+  for (let f = 0; f < 3; f++) {
+    let x = z;
+    if (f) {
+      tmul(TA, FS[f - 1][0], z);
+      tmul(TB, TA, FS[f - 1][1]);
+      x = TB;
+    }
+    let tw = 0, fl = 0, msk = 0;
+    for (let i = 0; i < 7; i++) tw = tw * 3 + x[8 + i];
+    for (let i = 0; i < 11; i++) fl = fl * 2 + x[28 + i];
+    for (let i = 0; i < 12; i++) if (x[16 + i] >= 8) msk |= 1 << i;
+    const sl = SLMASK[msk];
+    a[1 + 4 * f] = tw;
+    a[2 + 4 * f] = fl;
+    a[3 + 4 * f] = sl;
+    a[4 + 4 * f] = p1Exact(sl, fl, tw);
+  }
+  return a;
+}
+// Sandwich search: a solution u g v of view y, g in <U,D,R2,L2,F2,B2>, v a word of up to PMAX moves taken as a
+// pre-move (v y u g = I). Work W = |u| + |v| grows by one each round over every view and every v.
+function sandwich(c: Cc, budget: number) {
+  root = c;
+  limit = nodes + budget;
+  const vs = views(c);
+  const stk = Array.from({ length: PMAX + 1 }, () => new Int8Array(40));
+  const E = vs.map((v) => {
+    const words = new Int32Array(NW), lens = new Uint8Array(NW), hs = new Uint8Array(NW);
+    let n = 0;
+    stk[0].set(fromCc(v.y));
+    const rec = (d: number, w: number, first: number) => {
+      // w holds the word, its first move in the low five bits
+      if (d === 0 || ISP2[first] < 0) {
+        words[n] = w;
+        lens[n] = d;
+        hs[n++] = zH(stk[d]);
+      }
+      if (d === PMAX) return;
+      for (let m = 0; m < 18; m++) {
+        if (d) {
+          const f = (m / 3) | 0, nf = (first / 3) | 0;
+          if (nf === f || nf === f - 3) continue;
+        }
+        premul(stk[d + 1], MVT[m], stk[d]);
+        rec(d + 1, w * 32 + m, m);
+      }
+    };
+    rec(0, 0, -1);
+    return { words, lens, hs, n };
+  });
+  const z = new Int8Array(40), z2 = new Int8Array(40), AR = new Array(13).fill(0);
+  for (let W = 0; W < bestLen; W++) {
+    for (let i = 0; i < vs.length; i++) {
+      const { words, lens, hs, n } = E[i];
+      for (let e = 0; e < n; e++) {
+        const p = lens[e], k = W - p;
+        if (k < hs[e] || p + k >= bestLen) continue;
+        // rebuild v y from the word (first move in the low bits)
+        const w = words[e], v: number[] = [];
+        for (let q = 0, x = w; q < p; q++, x = Math.floor(x / 32)) v.push(x % 32);
+        z.set(fromCc(vs[i].y));
+        for (let q = p - 1; q >= 0; q--) {
+          premul(z2, MVT[v[q]], z);
+          z.set(z2);
+        }
+        const a = rootArgsT(z, AR), cs = cpSym[a[0]];
+        nodes++;
+        if (Math.max(a[8], a[12], cornerDB[(cs >> 4) * N_TW + twConj[a[1] * 16 + (cs & 15)]]) > bestLen - 1 - p) continue;
+        p1k = k;
+        pre = p;
+        preWord = v;
+        p1z.set(z);
+        p1yStale = true;
+        p1back = vs[i].back;
+        p1(0, -1, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12]);
+        if (nodes > limit || bestLen <= PAR_FLOOR) return;
+      }
+    }
+  }
+}
+
 function main() {
   const ids = readdirSync(I).sort();
   let pool = (BUDGET * ids.length) / 10;
@@ -526,7 +663,8 @@ function main() {
     const n0 = nodes;
     best = [];
     bestLen = 99;
-    twoPhase(c, pool / (ids.length - k));
+    twoPhase(c, 20000);
+    sandwich(c, pool / (ids.length - k) - (nodes - n0));
     if (best.length === 0) twoPhase(c, Infinity); // never needed in practice: the first solutions come within a few thousand nodes
     pool -= nodes - n0;
     mkdirSync(join(O, ids[k]), { recursive: true });
