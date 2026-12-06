@@ -383,7 +383,7 @@ function p1Exact(sl: number, fl: number, tw: number): number {
   return (P1X[j >> 1] >> ((j & 1) << 2)) & 15;
 }
 // ---------- search ----------
-let nodes = 0, limit = 0;
+let nodes = 0, limit = 0, IMPN = 0;
 let bestLen = 99, best: number[] = [];
 let root: Cc = id();
 
@@ -431,6 +431,7 @@ function phase2(lf: number) {
       if (verify(root, seq) && seq.length < bestLen) {
         bestLen = seq.length;
         best = seq;
+        IMPN = nodes;
       }
       return;
     }
@@ -495,7 +496,8 @@ const [Gn, Gl, Gk, Gb, Gp] = wG;
   const p1val = (hx: number) => [...lg(hx), ...c(3), MUL, ...lg(j), ...c(2), SHRU, ...ld8u('P1'), ...lg(j), ...c(3), AND, ...c(1), SHL, SHRU, ...c(3), AND, ADD, ...ld8s('NEXT')];
   const frame = (F: string, tx: number, sx: number, fx: number, hx: number, mx: number, ntx: number, nsx: number, nfx: number, nhx: number) => [
     ...lg(m), ...ld8u(F), ...ls(mx), ...mv('TWMV', tx, mx), ...ls(ntx), ...mv('SLMV', sx, mx), ...ls(nsx), ...mv('FLMV', fx, mx), ...ls(nfx),
-    ...p1idx(nsx, nfx, ntx), ...p1val(hx), ...ls(nhx), ...lg(nhx), ...lg(R), GT, 0x0d, 0];
+    ...lg(ntx), ...c(495), MUL, ...lg(nsx), ADD, ...ld8u('TWSL'), ...lg(R), GT, 0x0d, 0,
+    ...lg(nfx), ...c(495), MUL, ...lg(nsx), ADD, ...ld8u('FLSL'), ...lg(R), GT, 0x0d, 0, ...c(0), ...ls(nhx)];
   const body = [
     ...lg(g), ...gg(P1K), EQ, 0x04, 0x40,
     ...lg(h0), EQZ, 0x04, 0x40, ...lg(g), EQZ, 0x04, 0x40, ...lg(lf), 0x10, 0, 0x05,
@@ -584,7 +586,7 @@ function twoPhase(c: Cc, budget: number, maxK = 30) {
 
 // The search budget, in nodes of a set of 10 cubes: work, never time, so every run writes the same bytes. Cubes share
 // it in order; what one cube leaves unused passes to the rest.
-const BUDGET = 60_000_000;
+const BUDGET = 48_000_000;
 
 // Pre-moves of up to PMAX moves (words of one view: 46,756 at most, the first move kept off <U,D,R2,L2,F2,B2>).
 const PMAX = 4, NW = 46756;
@@ -676,9 +678,9 @@ function rootArgsT(z: Int8Array, a: number[]) {
 }
 // Sandwich search: a solution u g v of view y, g in <U,D,R2,L2,F2,B2>, v a word of up to PMAX moves taken as a
 // pre-move (v y u g = I). Work W = |u| + |v| grows by one each round over every view and every v.
-function sandwich(c: Cc, budget: number) {
-  root = c;
-  limit = nodes + budget;
+type Sand = { c: Cc; vs: ReturnType<typeof views>; E: { words: Int32Array; lens: Uint8Array; hs: Uint8Array; n: number; ord: Int32Array }[]; W: number; i: number; x: number; done: boolean; best: number[]; bestLen: number; used: number; last: number };
+// A cube's sandwich search as a state that can stop when its budget runs out and carry on later where it stopped.
+function sandwichState(c: Cc): Sand {
   const vs = views(c);
   const stk = Array.from({ length: PMAX + 1 }, () => new Int8Array(40));
   const E = vs.map((v) => {
@@ -713,11 +715,25 @@ function sandwich(c: Cc, budget: number) {
     for (let e = 0; e < n; e++) ord[cnt[lens[e] + hs[e]]++] = e;
     return { words, lens, hs, n, ord };
   });
-  const z = new Int8Array(40), z2 = new Int8Array(40), AR = new Array(13).fill(0);
-  for (let W = 0; W < bestLen; W++) {
-    for (let i = 0; i < vs.length; i++) {
-      const { words, lens, hs, n, ord } = E[i];
-      for (let x = 0; x < n; x++) {
+  return { c, vs, E, W: 0, i: 0, x: 0, done: false, best: [], bestLen: 99, used: 0, last: 0 };
+}
+const SZ = new Int8Array(40), SZ2 = new Int8Array(40), SAR = new Array(13).fill(0);
+// Runs until `soft` nodes are spent, checked between pre-move roots so a root's search is never cut and redone; `hard`
+// caps it all the same (the set's whole budget).
+function sandwichRun(S: Sand, soft: number, hard: number) {
+  root = S.c;
+  limit = nodes + hard;
+  const target = nodes + soft;
+  best = S.best;
+  bestLen = S.bestLen;
+  const n0 = nodes, vs = S.vs, E = S.E, z = SZ, z2 = SZ2, AR = SAR;
+  run: for (; S.W < bestLen; S.W++, S.i = 0) {
+    const W = S.W;
+    for (; S.i < vs.length; S.i++, S.x = 0) {
+      const i = S.i, { words, lens, hs, n, ord } = E[i];
+      for (; S.x < n; S.x++) {
+        if (nodes >= target) break run;
+        const x = S.x;
         const e = ord[x], p = lens[e], k = W - p;
         if (k < hs[e]) {
           if (k < hs[e] - (hs[e] === 10 ? 1 : 0)) break; // sorted by |v| + stored h; a 10 was stored as 9
@@ -725,7 +741,7 @@ function sandwich(c: Cc, budget: number) {
         }
         // rebuild v y from the word (first move in the low bits)
         const w = words[e], v: number[] = [];
-        for (let q = 0, x = w; q < p; q++, x = Math.floor(x / 32)) v.push(x % 32);
+        for (let q = 0, y = w; q < p; q++, y = Math.floor(y / 32)) v.push(y % 32);
         z.set(fromCc(vs[i].y));
         for (let q = p - 1; q >= 0; q--) {
           premul(z2, MVT[v[q]], z);
@@ -745,26 +761,58 @@ function sandwich(c: Cc, budget: number) {
         p1yStale = true;
         p1back = vs[i].back;
         p1w(a);
-        if (nodes > limit || bestLen <= PAR_FLOOR) return;
+        if (nodes > limit || bestLen <= PAR_FLOOR) break run;
       }
     }
   }
+  if (S.W >= bestLen || bestLen <= PAR_FLOOR) S.done = true;
+  if (bestLen < S.bestLen) S.last = S.used + IMPN - n0;
+  S.best = best;
+  S.bestLen = bestLen;
+  S.used += nodes - n0;
 }
 
+const F16 = 200_000, Q17 = 1_500_000, STEP = 100_000;
+// Budget by rounds: each round every cube still searching gets an equal slice. A cube stops once it holds 16 moves
+// after F16 nodes, or 17 moves with no gain over its last Q17 nodes: those are almost always optimal (scrambles are 16
+// to 18 moves), and the nodes go to the cubes still searching. The thresholds were fitted on simulated budgets.
 function main() {
-  const ids = readdirSync(I).sort();
-  let pool = (BUDGET * ids.length) / 10;
-  for (let k = 0; k < ids.length; k++) {
-    const c = parseCube(readFileSync(join(I, ids[k], 'cube.txt'), 'utf8').trim());
-    const n0 = nodes;
+  const ids = readdirSync(I).sort(), n = ids.length;
+  let pool = (BUDGET * n) / 10;
+  const S = ids.map((id) => {
+    const c = parseCube(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim()), n0 = nodes;
     best = [];
     bestLen = 99;
     twoPhase(c, 20000);
-    sandwich(c, pool / (ids.length - k) - (nodes - n0));
-    if (best.length === 0) twoPhase(c, Infinity); // never needed in practice: the first solutions come within a few thousand nodes
-    pool -= nodes - n0;
+    const st = sandwichState(c);
+    st.best = best;
+    st.bestLen = bestLen;
+    st.used = nodes - n0;
+    st.last = st.used;
+    pool -= st.used;
+    return st;
+  });
+  const stop = (s: Sand) => s.done || s.bestLen <= PAR_FLOOR || (s.bestLen <= 16 && s.used >= F16) || (s.bestLen === 17 && s.used - s.last >= Q17);
+  for (;;) {
+    const act = S.filter((s) => !stop(s));
+    if (!act.length || pool <= 0) break;
+    const d = Math.min(STEP, pool / act.length);
+    for (const s of act) {
+      const n0 = nodes;
+      sandwichRun(s, d, pool);
+      pool -= nodes - n0;
+    }
+  }
+  for (let k = 0; k < n; k++) {
+    const s = S[k];
+    if (s.best.length === 0) {
+      best = [];
+      bestLen = 99;
+      twoPhase(s.c, Infinity);
+      s.best = best;
+    }
     mkdirSync(join(O, ids[k]), { recursive: true });
-    writeFileSync(join(O, ids[k], 'solution.txt'), best.map(NAME).join(' ') + '\n');
+    writeFileSync(join(O, ids[k], 'solution.txt'), s.best.map(NAME).join(' ') + '\n');
   }
 }
 
