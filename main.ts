@@ -419,21 +419,31 @@ function p1(g: number, lf: number, cp: number, t0: number, f0: number, s0: numbe
     return;
   }
   const r = p1k - g - 1, R = bestLen - 2 - g - pre, mv = NEXTMOVES[lf + 1];
-  const bt = t0 * 18, bs = s0 * 18, bf = f0 * 18;
+  const bt = t0 * 18, bs = s0 * 18, bf = f0 * 18, o = g * 18;
+  let n = 0;
   for (let q = 0; q < mv.length; q++) {
     const m = mv[q];
     const nt0 = twMv[bt + m], ns0 = slMv[bs + m];
     if (twSl[nt0 * N_SL + ns0] > r) continue;
     const nf0 = flMv[bf + m];
     if (flSl[nf0 * N_SL + ns0] > r) continue;
-    let cs = fsSym[(ns0 << 11) | nf0], j = (cs >> 4) * N_TW + twConj[nt0 * 16 + (cs & 15)];
-    const nh0 = NEXT[h0 * 3 + ((P1[j >> 2] >> ((j & 3) << 1)) & 3)];
+    const cs = fsSym[(ns0 << 11) | nf0];
+    BJ[o + n] = (cs >> 4) * N_TW + twConj[nt0 * 16 + (cs & 15)];
+    BM[o + n] = m;
+    BT[o + n] = nt0;
+    BS[o + n] = ns0;
+    BF[o + n++] = nf0;
+  }
+  for (let x = o; x < o + n; x++) BV[x] = P1[BJ[x] >> 2];
+  for (let x = o; x < o + n; x++) {
+    const nh0 = NEXT[h0 * 3 + ((BV[x] >> ((BJ[x] & 3) << 1)) & 3)];
     if (nh0 > r || (nh0 === 0 && r > 0)) continue;
+    const m = BM[x], nt0 = BT[x], ns0 = BS[x], nf0 = BF[x];
     const ncp = cpMv[cp * 18 + m], cc = cpSym[ncp];
     if (cornerDB[(cc >> 4) * N_TW + twConj[nt0 * 16 + (cc & 15)]] > R) continue;
     const m1 = F1[m], nt1 = twMv[t1 * 18 + m1], ns1 = slMv[s1 * 18 + m1], nf1 = flMv[f1 * 18 + m1];
-    cs = fsSym[(ns1 << 11) | nf1];
-    j = (cs >> 4) * N_TW + twConj[nt1 * 16 + (cs & 15)];
+    let cs = fsSym[(ns1 << 11) | nf1];
+    let j = (cs >> 4) * N_TW + twConj[nt1 * 16 + (cs & 15)];
     const nh1 = NEXT[h1 * 3 + ((P1[j >> 2] >> ((j & 3) << 1)) & 3)];
     if (nh1 > R) continue;
     const m2 = F2m[m], nt2 = twMv[t2 * 18 + m2], ns2 = slMv[s2 * 18 + m2], nf2 = flMv[f2 * 18 + m2];
@@ -447,6 +457,7 @@ function p1(g: number, lf: number, cp: number, t0: number, f0: number, s0: numbe
     if (nodes > limit || p1k >= bestLen) return;
   }
 }
+const BJ = new Int32Array(40 * 18), BM = new Int8Array(40 * 18), BT = new Int16Array(40 * 18), BS = new Int16Array(40 * 18), BF = new Int16Array(40 * 18), BV = new Uint8Array(40 * 18);
 let p2max = 0;
 function phase2(lf: number) {
   if (p1yStale) {
@@ -515,7 +526,7 @@ function twoPhase(c: Cc, budget: number, maxK = 30) {
 
 // The search budget, in nodes of a set of 10 cubes: work, never time, so every run writes the same bytes. Cubes share
 // it in order; what one cube leaves unused passes to the rest.
-const BUDGET = 16_000_000;
+const BUDGET = 52_000_000;
 
 // Pre-moves of up to PMAX moves (words of one view: 624,124 at most, the first move kept off <U,D,R2,L2,F2,B2>).
 const PMAX = 5, NW = 624124;
@@ -540,12 +551,24 @@ function premul(dst: Int8Array, M: Int8Array, z: Int8Array) {
     dst[28 + i] = M[28 + e] ^ z[28 + i];
   }
 }
-function zH(z: Int8Array) {
+// Exact phase-1 distance of a typed cube whose table entry reads 9 ("at least 9"): 9 when a move reaches 8, else 10.
+function above8(z: Int8Array) {
   let tw = 0, fl = 0, msk = 0;
   for (let i = 0; i < 7; i++) tw = tw * 3 + z[8 + i];
   for (let i = 0; i < 11; i++) fl = fl * 2 + z[28 + i];
   for (let i = 0; i < 12; i++) if (z[16 + i] >= 8) msk |= 1 << i;
-  return p1Exact(SLMASK[msk], fl, tw);
+  const sl = SLMASK[msk];
+  for (let m = 0; m < 18; m++) if (p1Exact(slMv[sl * 18 + m], flMv[fl * 18 + m], twMv[tw * 18 + m]) <= 8) return 9;
+  return 10;
+}
+// Index of a typed cube's entry in the phase-1 tables.
+function zIdx(z: Int8Array) {
+  let tw = 0, fl = 0, msk = 0;
+  for (let i = 0; i < 7; i++) tw = tw * 3 + z[8 + i];
+  for (let i = 0; i < 11; i++) fl = fl * 2 + z[28 + i];
+  for (let i = 0; i < 12; i++) if (z[16 + i] >= 8) msk |= 1 << i;
+  const cs = fsSym[(SLMASK[msk] << 11) | fl];
+  return (cs >> 4) * N_TW + twConj[tw * 16 + (cs & 15)];
 }
 const toCc = (z: Int8Array): Cc => ({ cp: Array.from(z.subarray(0, 8)), co: Array.from(z.subarray(8, 16)), ep: Array.from(z.subarray(16, 28)), eo: Array.from(z.subarray(28, 40)) });
 const fromCc = (c: Cc) => Int8Array.from([...c.cp, ...c.co, ...c.ep, ...c.eo]);
@@ -601,7 +624,7 @@ function sandwich(c: Cc, budget: number) {
   const vs = views(c);
   const stk = Array.from({ length: PMAX + 1 }, () => new Int8Array(40));
   const E = vs.map((v) => {
-    const words = new Int32Array(NW), lens = new Uint8Array(NW), hs = new Uint8Array(NW);
+    const words = new Int32Array(NW), lens = new Uint8Array(NW), hs = new Uint8Array(NW), idx = new Int32Array(NW);
     let n = 0;
     stk[0].set(fromCc(v.y));
     const rec = (d: number, w: number, first: number) => {
@@ -609,7 +632,7 @@ function sandwich(c: Cc, budget: number) {
       if (d === 0 || ISP2[first] < 0) {
         words[n] = w;
         lens[n] = d;
-        hs[n++] = zH(stk[d]);
+        idx[n++] = zIdx(stk[d]);
       }
       if (d === PMAX) return;
       for (let m = 0; m < 18; m++) {
@@ -622,15 +645,26 @@ function sandwich(c: Cc, budget: number) {
       }
     };
     rec(0, 0, -1);
-    return { words, lens, hs, n };
+    // the table reads in a pass of their own, so the processor overlaps them
+    for (let e = 0; e < n; e++) hs[e] = (P1X[idx[e] >> 1] >> ((idx[e] & 1) << 2)) & 15;
+    // entries in order of the least work W = |v| + h at which they can first be used
+    const cnt = new Int32Array(PMAX + 11);
+    for (let e = 0; e < n; e++) cnt[lens[e] + hs[e] + 1]++;
+    for (let q = 1; q < cnt.length; q++) cnt[q] += cnt[q - 1];
+    const ord = new Int32Array(n);
+    for (let e = 0; e < n; e++) ord[cnt[lens[e] + hs[e]]++] = e;
+    return { words, lens, hs, n, ord };
   });
   const z = new Int8Array(40), z2 = new Int8Array(40), AR = new Array(13).fill(0);
   for (let W = 0; W < bestLen; W++) {
     for (let i = 0; i < vs.length; i++) {
-      const { words, lens, hs, n } = E[i];
-      for (let e = 0; e < n; e++) {
-        const p = lens[e], k = W - p;
-        if (k < hs[e] || p + k >= bestLen) continue;
+      const { words, lens, hs, n, ord } = E[i];
+      for (let x = 0; x < n; x++) {
+        const e = ord[x], p = lens[e], k = W - p;
+        if (k < hs[e]) {
+          if (k < hs[e] - (hs[e] === 10 ? 1 : 0)) break; // sorted by |v| + stored h; a 10 was stored as 9
+          continue;
+        }
         // rebuild v y from the word (first move in the low bits)
         const w = words[e], v: number[] = [];
         for (let q = 0, x = w; q < p; q++, x = Math.floor(x / 32)) v.push(x % 32);
@@ -638,6 +672,10 @@ function sandwich(c: Cc, budget: number) {
         for (let q = p - 1; q >= 0; q--) {
           premul(z2, MVT[v[q]], z);
           z.set(z2);
+        }
+        if (hs[e] === 9 && above8(z) === 10) {
+          hs[e] = 10;
+          continue;
         }
         const a = rootArgsT(z, AR), cs = cpSym[a[0]];
         nodes++;
