@@ -584,7 +584,7 @@ function twoPhase(c: Cc, budget: number, maxK = 30) {
 
 // The search budget, in nodes of a set of 10 cubes: work, never time, so every run writes the same bytes. Cubes share
 // it in order; what one cube leaves unused passes to the rest.
-const BUDGET = 36_000_000;
+const BUDGET = 60_000_000;
 
 // Pre-moves of up to PMAX moves (words of one view: 46,756 at most, the first move kept off <U,D,R2,L2,F2,B2>).
 const PMAX = 4, NW = 46756;
