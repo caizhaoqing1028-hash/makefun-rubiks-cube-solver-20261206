@@ -408,56 +408,12 @@ function rootArgs(c: Cc) {
 let pre = 0, preWord: number[] = [], p1yStale = false;
 const p1z = new Int8Array(40);
 let p1y: Cc = id(), p1k = 0, p1back: (s: number[]) => number[] = (s) => s;
-const p1path = new Int32Array(40), p2path = new Int32Array(40);
+let p1path: Uint8Array | Int32Array = new Int32Array(64);
+const p2path = new Int32Array(40);
 const ISP2 = ALL.map((m) => P2.indexOf(m));
 // Moves allowed after a move of face lf (index lf + 1; 0 at the root): never the same face, and of two opposite faces
 // only U before D, R before L, F before B.
 const NEXTMOVES = Array.from({ length: 7 }, (_, i) => Int8Array.from(ALL.filter((m) => { const f = (m / 3) | 0; return f !== i - 1 && f !== i - 4; })));
-function p1(g: number, lf: number, cp: number, t0: number, f0: number, s0: number, h0: number, t1: number, f1: number, s1: number, h1: number, t2: number, f2: number, s2: number, h2: number): void {
-  if (g === p1k) {
-    if (h0 === 0 && (g === 0 || ISP2[p1path[g - 1]] < 0)) phase2(lf);
-    return;
-  }
-  const r = p1k - g - 1, R = bestLen - 2 - g - pre, mv = NEXTMOVES[lf + 1];
-  const bt = t0 * 18, bs = s0 * 18, bf = f0 * 18, o = g * 18;
-  let n = 0;
-  for (let q = 0; q < mv.length; q++) {
-    const m = mv[q];
-    const nt0 = twMv[bt + m], ns0 = slMv[bs + m];
-    if (twSl[nt0 * N_SL + ns0] > r) continue;
-    const nf0 = flMv[bf + m];
-    if (flSl[nf0 * N_SL + ns0] > r) continue;
-    const cs = fsSym[(ns0 << 11) | nf0];
-    BJ[o + n] = (cs >> 4) * N_TW + twConj[nt0 * 16 + (cs & 15)];
-    BM[o + n] = m;
-    BT[o + n] = nt0;
-    BS[o + n] = ns0;
-    BF[o + n++] = nf0;
-  }
-  for (let x = o; x < o + n; x++) BV[x] = P1[BJ[x] >> 2];
-  for (let x = o; x < o + n; x++) {
-    const nh0 = NEXT[h0 * 3 + ((BV[x] >> ((BJ[x] & 3) << 1)) & 3)];
-    if (nh0 > r || (nh0 === 0 && r > 0)) continue;
-    const m = BM[x], nt0 = BT[x], ns0 = BS[x], nf0 = BF[x];
-    const ncp = cpMv[cp * 18 + m], cc = cpSym[ncp];
-    if (cornerDB[(cc >> 4) * N_TW + twConj[nt0 * 16 + (cc & 15)]] > R) continue;
-    const m1 = F1[m], nt1 = twMv[t1 * 18 + m1], ns1 = slMv[s1 * 18 + m1], nf1 = flMv[f1 * 18 + m1];
-    let cs = fsSym[(ns1 << 11) | nf1];
-    let j = (cs >> 4) * N_TW + twConj[nt1 * 16 + (cs & 15)];
-    const nh1 = NEXT[h1 * 3 + ((P1[j >> 2] >> ((j & 3) << 1)) & 3)];
-    if (nh1 > R) continue;
-    const m2 = F2m[m], nt2 = twMv[t2 * 18 + m2], ns2 = slMv[s2 * 18 + m2], nf2 = flMv[f2 * 18 + m2];
-    cs = fsSym[(ns2 << 11) | nf2];
-    j = (cs >> 4) * N_TW + twConj[nt2 * 16 + (cs & 15)];
-    const nh2 = NEXT[h2 * 3 + ((P1[j >> 2] >> ((j & 3) << 1)) & 3)];
-    if (nh2 > R) continue;
-    p1path[g] = m;
-    nodes++;
-    p1(g + 1, (m / 3) | 0, ncp, nt0, nf0, ns0, nh0, nt1, nf1, ns1, nh1, nt2, nf2, ns2, nh2);
-    if (nodes > limit || p1k >= bestLen) return;
-  }
-}
-const BJ = new Int32Array(40 * 18), BM = new Int8Array(40 * 18), BT = new Int16Array(40 * 18), BS = new Int16Array(40 * 18), BF = new Int16Array(40 * 18), BV = new Uint8Array(40 * 18);
 let p2max = 0;
 function phase2(lf: number) {
   if (p1yStale) {
@@ -496,6 +452,7 @@ function p2(g: number, lf: number, cp: number, ue: number, sp: number): boolean 
   }
   return false;
 }
+let WP1: any = null;
 // The six views: three axes, cube and inverse. back() turns a view's solution into the original cube's.
 function views(c: Cc) {
   const out: { y: Cc; back: (s: number[]) => number[] }[] = [];
@@ -507,6 +464,107 @@ function views(c: Cc) {
   return out;
 }
 // Scrambles are 16 to 18 moves and par is two under, so any solution of 14 moves or fewer already scores in full.
+// ---------- the phase-1 search compiled to WebAssembly ----------
+// The tables it reads are copied into one linear memory; the function is p1 above, instruction for instruction.
+const ULEB = (n: number) => { const b: number[] = []; do { let x = n & 127; n >>>= 7; if (n) x |= 128; b.push(x); } while (n); return b; };
+const SLEB = (n: number) => { const b: number[] = []; for (;;) { const x = n & 127; n >>= 7; if ((n === 0 && !(x & 64)) || (n === -1 && x & 64)) { b.push(x); return b; } b.push(x | 128); } };
+const WM: { [k: string]: number } = {};
+let wOff = 0;
+const wPlace: [string, ArrayLike<number> & { BYTES_PER_ELEMENT?: number; buffer?: ArrayBuffer }, number][] = [];
+const NMOFF = new Int32Array(8), NMB: number[] = [];
+for (let i = 0; i < 7; i++) { NMOFF[i] = NMB.length; NMB.push(...NEXTMOVES[i]); }
+NMOFF[7] = NMB.length;
+const wTables: [string, any][] = [['NEXT', NEXT], ['NMOFF', NMOFF], ['NM', Uint8Array.from(NMB)], ['F1', Uint8Array.from(F1)], ['F2', Uint8Array.from(F2m)], ['ISP2', Int8Array.from(ISP2)], ['PATH', new Uint8Array(64)], ['BM', new Uint8Array(720)], ['BT', new Uint16Array(720)], ['BS', new Uint16Array(720)], ['BF', new Uint16Array(720)], ['BJ', new Int32Array(720)], ['BV', new Uint8Array(720)], ['TWMV', twMv], ['SLMV', slMv], ['FLMV', flMv], ['TWSL', twSl], ['FLSL', flSl], ['FSSYM', fsSym], ['TWCONJ', twConj], ['CPMV', cpMv], ['CPSYM', cpSym], ['CORNER', cornerDB], ['P1', P1]];
+for (const [k, t] of wTables) { WM[k] = wOff; wOff += (t.byteLength + 15) & ~15; }
+const wMem = new WebAssembly.Memory({ initial: (wOff >> 16) + 1 });
+for (const [k, t] of wTables) new Uint8Array(wMem.buffer, WM[k], t.byteLength).set(new Uint8Array(t.buffer, t.byteOffset, t.byteLength));
+p1path = new Uint8Array(wMem.buffer, WM.PATH, 64);
+const wG = ['nodes', 'limit', 'p1k', 'best', 'pre'].map(() => new WebAssembly.Global({ value: 'i32', mutable: true }, 0));
+const [Gn, Gl, Gk, Gb, Gp] = wG;
+{
+  const lg = (i: number) => [0x20, i], ls = (i: number) => [0x21, i], gg = (i: number) => [0x23, i], gs = (i: number) => [0x24, i], c = (v: number) => [0x41, ...SLEB(v)];
+  const ld16 = (k: string) => [0x2f, 1, ...ULEB(WM[k])], ld8u = (k: string) => [0x2d, 0, ...ULEB(WM[k])], ld8s = (k: string) => [0x2c, 0, ...ULEB(WM[k])], ld32 = (k: string) => [0x28, 2, ...ULEB(WM[k])];
+  const ADD = 0x6a, SUB = 0x6b, MUL = 0x6c, DIVU = 0x6e, AND = 0x71, OR = 0x72, SHL = 0x74, SHRU = 0x76, GT = 0x4a, GE = 0x4e, LT = 0x48, EQ = 0x46, EQZ = 0x45;
+  const [g, lf, cp, t0, f0, s0, h0, t1, f1, s1, h1, t2, f2, s2, h2, r, R, q, qe, m, nt0, ns0, nf0, cs, j, nh0, ncp, cc, m1, nt1, ns1, nf1, nh1, m2, nt2, ns2, nf2, nh2] = Array.from({ length: 38 }, (_, i) => i);
+  const [o, nn, x, xi] = [38, 39, 40, 41];
+  const st8 = (k: string) => [0x3a, 0, ...ULEB(WM[k])], st16 = (k: string) => [0x3b, 1, ...ULEB(WM[k])], st32 = (k: string) => [0x36, 2, ...ULEB(WM[k])];
+  const [NODES, LIMIT, P1K, BEST, PRE] = [0, 1, 2, 3, 4];
+  const mv = (tab: string, x: number, mm: number) => [...lg(x), ...c(18), MUL, ...lg(mm), ADD, ...c(1), SHL, ...ld16(tab)];
+  const p1idx = (sx: number, fx: number, tx: number) => [...lg(sx), ...c(11), SHL, ...lg(fx), OR, ...c(2), SHL, ...ld32('FSSYM'), ...ls(cs),
+    ...lg(cs), ...c(4), SHRU, ...c(2187), MUL, ...lg(tx), ...c(4), SHL, ...lg(cs), ...c(15), AND, ADD, ...c(1), SHL, ...ld16('TWCONJ'), ADD, ...ls(j)];
+  const p1val = (hx: number) => [...lg(hx), ...c(3), MUL, ...lg(j), ...c(2), SHRU, ...ld8u('P1'), ...lg(j), ...c(3), AND, ...c(1), SHL, SHRU, ...c(3), AND, ADD, ...ld8s('NEXT')];
+  const frame = (F: string, tx: number, sx: number, fx: number, hx: number, mx: number, ntx: number, nsx: number, nfx: number, nhx: number) => [
+    ...lg(m), ...ld8u(F), ...ls(mx), ...mv('TWMV', tx, mx), ...ls(ntx), ...mv('SLMV', sx, mx), ...ls(nsx), ...mv('FLMV', fx, mx), ...ls(nfx),
+    ...p1idx(nsx, nfx, ntx), ...p1val(hx), ...ls(nhx), ...lg(nhx), ...lg(R), GT, 0x0d, 0];
+  const body = [
+    ...lg(g), ...gg(P1K), EQ, 0x04, 0x40,
+    ...lg(h0), EQZ, 0x04, 0x40, ...lg(g), EQZ, 0x04, 0x40, ...lg(lf), 0x10, 0, 0x05,
+    ...lg(g), ...c(1), SUB, ...ld8u('PATH'), ...ld8s('ISP2'), ...c(0), LT, 0x04, 0x40, ...lg(lf), 0x10, 0, 0x0b, 0x0b, 0x0b, 0x0f, 0x0b,
+    ...gg(P1K), ...lg(g), SUB, ...c(1), SUB, ...ls(r),
+    ...gg(BEST), ...c(2), SUB, ...lg(g), SUB, ...gg(PRE), SUB, ...ls(R),
+    ...lg(lf), ...c(1), ADD, ...c(2), SHL, ...ld32('NMOFF'), ...ls(q), ...lg(lf), ...c(2), ADD, ...c(2), SHL, ...ld32('NMOFF'), ...ls(qe),
+    ...lg(g), ...c(18), MUL, ...ls(o), ...lg(o), ...ls(nn),
+    // pass A: moves past the small tables, their phase-1 entry addresses gathered
+    0x02, 0x40, 0x03, 0x40,
+    ...lg(q), ...lg(qe), GE, 0x0d, 1,
+    ...lg(q), ...ld8u('NM'), ...ls(m), ...lg(q), ...c(1), ADD, ...ls(q),
+    ...mv('TWMV', t0, m), ...ls(nt0), ...mv('SLMV', s0, m), ...ls(ns0),
+    ...lg(nt0), ...c(495), MUL, ...lg(ns0), ADD, ...ld8u('TWSL'), ...lg(r), GT, 0x0d, 0,
+    ...mv('FLMV', f0, m), ...ls(nf0),
+    ...lg(nf0), ...c(495), MUL, ...lg(ns0), ADD, ...ld8u('FLSL'), ...lg(r), GT, 0x0d, 0,
+    ...p1idx(ns0, nf0, nt0),
+    ...lg(nn), ...lg(m), ...st8('BM'), ...lg(nn), ...c(1), SHL, ...lg(nt0), ...st16('BT'), ...lg(nn), ...c(1), SHL, ...lg(ns0), ...st16('BS'),
+    ...lg(nn), ...c(1), SHL, ...lg(nf0), ...st16('BF'), ...lg(nn), ...c(2), SHL, ...lg(j), ...st32('BJ'),
+    ...lg(nn), ...c(1), ADD, ...ls(nn),
+    0x0c, 0, 0x0b, 0x0b,
+    // pass B: the phase-1 reads, independent of each other
+    ...lg(o), ...ls(x),
+    0x02, 0x40, 0x03, 0x40, ...lg(x), ...lg(nn), GE, 0x0d, 1,
+    ...lg(x), ...lg(x), ...c(2), SHL, ...ld32('BJ'), ...c(2), SHRU, ...ld8u('P1'), ...st8('BV'),
+    ...lg(x), ...c(1), ADD, ...ls(x), 0x0c, 0, 0x0b, 0x0b,
+    // pass C
+    ...lg(o), ...ls(x),
+    0x02, 0x40, 0x03, 0x40, ...lg(x), ...lg(nn), GE, 0x0d, 1,
+    ...lg(x), ...ls(xi), ...lg(x), ...c(1), ADD, ...ls(x),
+    ...lg(xi), ...c(2), SHL, ...ld32('BJ'), ...ls(j),
+    ...lg(h0), ...c(3), MUL, ...lg(xi), ...ld8u('BV'), ...lg(j), ...c(3), AND, ...c(1), SHL, SHRU, ...c(3), AND, ADD, ...ld8s('NEXT'), ...ls(nh0),
+    ...lg(nh0), ...lg(r), GT, 0x0d, 0, ...lg(nh0), EQZ, ...lg(r), ...c(0), GT, AND, 0x0d, 0,
+    ...lg(xi), ...ld8u('BM'), ...ls(m), ...lg(xi), ...c(1), SHL, ...ld16('BT'), ...ls(nt0), ...lg(xi), ...c(1), SHL, ...ld16('BS'), ...ls(ns0), ...lg(xi), ...c(1), SHL, ...ld16('BF'), ...ls(nf0),
+    ...mv('CPMV', cp, m), ...ls(ncp), ...lg(ncp), ...c(2), SHL, ...ld32('CPSYM'), ...ls(cc),
+    ...lg(cc), ...c(4), SHRU, ...c(2187), MUL, ...lg(nt0), ...c(4), SHL, ...lg(cc), ...c(15), AND, ADD, ...c(1), SHL, ...ld16('TWCONJ'), ADD, ...ld8u('CORNER'), ...lg(R), GT, 0x0d, 0,
+    ...frame('F1', t1, s1, f1, h1, m1, nt1, ns1, nf1, nh1),
+    ...frame('F2', t2, s2, f2, h2, m2, nt2, ns2, nf2, nh2),
+    ...lg(g), ...lg(m), 0x3a, 0, ...ULEB(WM.PATH),
+    ...gg(NODES), ...c(1), ADD, ...gs(NODES),
+    ...lg(g), ...c(1), ADD, ...lg(m), ...c(3), DIVU, ...lg(ncp), ...lg(nt0), ...lg(nf0), ...lg(ns0), ...lg(nh0), ...lg(nt1), ...lg(nf1), ...lg(ns1), ...lg(nh1), ...lg(nt2), ...lg(nf2), ...lg(ns2), ...lg(nh2), 0x10, 1,
+    ...gg(NODES), ...gg(LIMIT), GT, ...gg(P1K), ...gg(BEST), GE, OR, 0x04, 0x40, 0x0f, 0x0b,
+    0x0c, 0, 0x0b, 0x0b, 0x0b];
+  const fn = [1, 27, 0x7f, ...body];
+  const sec = (id: number, b: number[]) => [id, ...ULEB(b.length), ...b];
+  const str = (t: string) => [...ULEB(t.length), ...Array.from(t, (ch) => ch.charCodeAt(0))];
+  const I32 = 0x7f;
+  const bytes = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...sec(1, [2, 0x60, 15, ...Array(15).fill(I32), 0, 0x60, 1, I32, 0]),
+    ...sec(2, [7, ...str('e'), ...str('m'), 2, 0, ...ULEB((wOff >> 16) + 1), ...str('e'), ...str('f'), 0, 1,
+      ...['n', 'l', 'k', 'b', 'p'].flatMap((nm) => [...str('e'), ...str(nm), 3, I32, 1])]),
+    ...sec(3, [1, 0]),
+    ...sec(7, [1, ...str('p1'), 0, 1]),
+    ...sec(10, [1, ...ULEB(fn.length), ...fn])];
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(bytes)), {
+    e: { m: wMem, f: (lfx: number) => { nodes = Gn.value; phase2(lfx); Gn.value = nodes; Gb.value = bestLen; }, n: Gn, l: Gl, k: Gk, b: Gb, p: Gp },
+  });
+  WP1 = inst.exports.p1 as any;
+}
+
+function p1w(a: number[]) {
+  Gn.value = nodes;
+  Gl.value = Math.min(limit, 2147483647);
+  Gk.value = p1k;
+  Gb.value = bestLen;
+  Gp.value = pre;
+  WP1(0, -1, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12]);
+  nodes = Gn.value;
+}
 const PAR_FLOOR = 14;
 function twoPhase(c: Cc, budget: number, maxK = 30) {
   root = c;
@@ -518,7 +576,7 @@ function twoPhase(c: Cc, budget: number, maxK = 30) {
       p1y = v.y;
       p1yStale = false;
       p1back = v.back;
-      p1(0, -1, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12]);
+      p1w(a);
       if (nodes > limit || bestLen <= PAR_FLOOR) return;
     }
   }
@@ -526,10 +584,10 @@ function twoPhase(c: Cc, budget: number, maxK = 30) {
 
 // The search budget, in nodes of a set of 10 cubes: work, never time, so every run writes the same bytes. Cubes share
 // it in order; what one cube leaves unused passes to the rest.
-const BUDGET = 52_000_000;
+const BUDGET = 36_000_000;
 
-// Pre-moves of up to PMAX moves (words of one view: 624,124 at most, the first move kept off <U,D,R2,L2,F2,B2>).
-const PMAX = 5, NW = 624124;
+// Pre-moves of up to PMAX moves (words of one view: 46,756 at most, the first move kept off <U,D,R2,L2,F2,B2>).
+const PMAX = 4, NW = 46756;
 // Typed cubie: cp 0-7, co 8-15, ep 16-27, eo 28-39.
 const MVT = MV.map((m) => Int8Array.from([...m.cp, ...m.co, ...m.ep, ...m.eo]));
 const SLMASK = new Int16Array(4096);
@@ -686,7 +744,7 @@ function sandwich(c: Cc, budget: number) {
         p1z.set(z);
         p1yStale = true;
         p1back = vs[i].back;
-        p1(0, -1, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12]);
+        p1w(a);
         if (nodes > limit || bestLen <= PAR_FLOOR) return;
       }
     }
